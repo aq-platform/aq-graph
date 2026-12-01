@@ -406,6 +406,45 @@ pub struct Page<T> {
     pub next_cursor: Option<String>,
 }
 
+string_enum!(RelationshipDirection { Both => "both", Incoming => "incoming", Outgoing => "outgoing" });
+fn default_relationship_direction() -> RelationshipDirection {
+    RelationshipDirection::Both
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelationshipQuery {
+    pub edge_type: Option<EdgeType>,
+    #[serde(default = "default_relationship_direction")]
+    pub direction: RelationshipDirection,
+    #[serde(default = "default_limit")]
+    pub limit: u32,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelationshipPage {
+    pub items: Vec<Edge>,
+    pub next_cursor: Option<String>,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadinessQuery {
+    #[serde(default = "default_limit")]
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadinessSummary {
+    pub ready: bool,
+    pub total_blockers: i64,
+    pub satisfied_blockers: i64,
+    pub unsatisfied_blocker_ids: Vec<Uuid>,
+    pub unsatisfied_blockers_truncated: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeFilters {
@@ -508,6 +547,8 @@ pub struct Context {
     pub edges: Vec<Edge>,
     pub pinned_revisions: Vec<Value>,
     pub truncated: bool,
+    #[serde(default)]
+    pub omitted_relationships: std::collections::BTreeMap<String, i64>,
 }
 
 impl MutationRequest {

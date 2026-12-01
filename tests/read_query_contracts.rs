@@ -15,6 +15,342 @@ struct Fixture {
     token: String,
     ids: Vec<Uuid>,
 }
+
+async fn graph_get(f: &Fixture, path: &str, expected: StatusCode) -> Value {
+    let response = aq_graph::service::router(f.store.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/workspaces/{}{path}", f.p.workspace_id))
+                .header("authorization", format!("Bearer {}", f.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, expected, "{value}");
+    value
+}
+
+#[tokio::test]
+async fn many_relationships_page_all_500_and_summarize_blockers_without_context() {
+    let f = Fixture::empty().await;
+    let task = Uuid::new_v4();
+    let mut blockers: Vec<_> = (0..500).map(|_| Uuid::new_v4()).collect();
+    blockers.sort_unstable();
+    f.apply(vec![json!({"op":"create_node","id":task,"kind":"task","title":"Many prerequisites","task_state":"active"})]).await;
+    for chunk in blockers.chunks(50) {
+        f.apply(chunk.iter().map(|id| json!({"op":"create_node","id":id,"kind":"task","title":"Prerequisite","task_state":"completed"})).collect()).await;
+        f.apply(
+            chunk
+                .iter()
+                .map(|id| json!({"op":"add_edge","source":id,"target":task,"edge_type":"blocks"}))
+                .collect(),
+        )
+        .await;
+    }
+    let outgoing = Uuid::new_v4();
+    f.apply(vec![
+        json!({"op":"create_node","id":outgoing,"kind":"task","title":"Downstream","task_state":"active"}),
+        json!({"op":"add_edge","source":task,"target":outgoing,"edge_type":"blocks"}),
+        json!({"op":"add_edge","source":blockers[0],"target":task,"edge_type":"references"}),
+    ]).await;
+    let route = format!("/nodes/{task}");
+    let mut found = Vec::<Edge>::new();
+    let mut cursor = String::new();
+    loop {
+        let page = graph_get(
+            &f,
+            &format!("{route}/relationships?edge_type=blocks&direction=incoming&limit=73{cursor}"),
+            StatusCode::OK,
+        )
+        .await;
+        let page: RelationshipPage = serde_json::from_value(page).unwrap();
+        assert_eq!(page.total, 500);
+        assert!(page.items.len() <= 73);
+        found.extend(page.items);
+        assert!(found.len() <= 500, "cursor must advance");
+        let Some(next) = page.next_cursor else { break };
+        cursor = format!("&cursor={next}");
+    }
+    assert_eq!(found.len(), 500);
+    assert!(found.windows(2).all(|pair| pair[0].id < pair[1].id));
+    let mut sources: Vec<_> = found.iter().map(|e| e.source).collect();
+    sources.sort_unstable();
+    assert_eq!(sources, blockers);
+    let empty = graph_get(
+        &f,
+        &format!(
+            "{route}/relationships?edge_type=blocks&direction=incoming&cursor={}",
+            found.last().unwrap().id
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty["total"], 500);
+    assert_eq!(empty["items"], json!([]));
+    assert!(empty["next_cursor"].is_null());
+    let all = graph_get(
+        &f,
+        &format!("{route}/relationships?limit=1"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(all["total"], 502);
+    let outgoing_page = graph_get(
+        &f,
+        &format!("{route}/relationships?direction=outgoing&edge_type=blocks"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(outgoing_page["total"], 1);
+    assert_eq!(outgoing_page["items"][0]["target"], json!(outgoing));
+
+    let summary = graph_get(&f, &format!("{route}/readiness"), StatusCode::OK).await;
+    assert_eq!(
+        summary,
+        json!({"ready":true,"total_blockers":500,"satisfied_blockers":500,"unsatisfied_blocker_ids":[],"unsatisfied_blockers_truncated":false})
+    );
+    let last = *blockers.last().unwrap();
+    let version = f.store.get_node(&f.p, last).await.unwrap().version;
+    f.apply(vec![json!({"op":"update_node","id":last,"expected_version":version,"patch":{"task_state":"active"}})]).await;
+    let summary = graph_get(&f, &format!("{route}/readiness"), StatusCode::OK).await;
+    assert_eq!(
+        summary,
+        json!({"ready":false,"total_blockers":500,"satisfied_blockers":499,"unsatisfied_blocker_ids":[last],"unsatisfied_blockers_truncated":false})
+    );
+    for id in &blockers[..2] {
+        let version = f.store.get_node(&f.p, *id).await.unwrap().version;
+        f.apply(vec![json!({"op":"update_node","id":id,"expected_version":version,"patch":{"task_state":"active"}})]).await;
+    }
+    let bounded = graph_get(&f, &format!("{route}/readiness?limit=2"), StatusCode::OK).await;
+    assert_eq!(bounded["satisfied_blockers"], 497);
+    assert_eq!(bounded["unsatisfied_blocker_ids"], json!(&blockers[..2]));
+    assert_eq!(bounded["unsatisfied_blockers_truncated"], true);
+
+    for (limit, bytes) in [(50, 1_048_576), (1, 1_048_576), (200, 2048)] {
+        let context = graph_get(
+            &f,
+            &format!("{route}/context?direction=incoming&limit={limit}&max_bytes={bytes}"),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(context["truncated"], true);
+        assert!(serde_json::to_vec(&context).unwrap().len() <= bytes);
+        let edges: Vec<Edge> = serde_json::from_value(context["edges"].clone()).unwrap();
+        for (kind, total) in [("blocks", 500), ("references", 1)] {
+            let included = edges
+                .iter()
+                .filter(|e| e.edge_type.as_str() == kind)
+                .count() as i64;
+            assert_eq!(
+                context["omitted_relationships"][kind].as_i64().unwrap_or(0),
+                total - included
+            );
+        }
+        assert!(edges.iter().all(|e| e.target == task));
+    }
+    for query in [
+        "limit=0",
+        "limit=201",
+        "cursor=bad",
+        "direction=sideways",
+        "edge_type=bad",
+        "unknown=true",
+    ] {
+        graph_get(
+            &f,
+            &format!("{route}/relationships?{query}"),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    for query in ["limit=0", "limit=201", "unknown=true"] {
+        graph_get(
+            &f,
+            &format!("{route}/readiness?{query}"),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let missing = Uuid::new_v4();
+    for endpoint in ["relationships", "readiness"] {
+        graph_get(
+            &f,
+            &format!("/nodes/{missing}/{endpoint}"),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn context_omissions_count_unvisited_branches_once_and_respect_depth_and_direction() {
+    let f = Fixture::empty().await;
+    let ids: Vec<_> = (0..5).map(|_| Uuid::new_v4()).collect();
+    f.apply(ids.iter().map(|id| json!({"op":"create_node","id":id,"kind":"task","title":"Neighborhood","task_state":"active"})).collect()).await;
+    f.apply(vec![
+        json!({"op":"add_edge","source":ids[0],"target":ids[1],"edge_type":"references"}),
+        json!({"op":"add_edge","source":ids[0],"target":ids[2],"edge_type":"references"}),
+        json!({"op":"add_edge","source":ids[1],"target":ids[3],"edge_type":"references"}),
+        json!({"op":"add_edge","source":ids[2],"target":ids[3],"edge_type":"references"}),
+        json!({"op":"add_edge","source":ids[3],"target":ids[0],"edge_type":"references"}),
+        json!({"op":"add_edge","source":ids[4],"target":ids[0],"edge_type":"blocks"}),
+    ])
+    .await;
+    for (direction, depth, references, blocks) in [
+        ("outgoing", 0, 0, 0),
+        ("outgoing", 1, 2, 0),
+        ("outgoing", 2, 4, 0),
+        ("outgoing", 5, 5, 0),
+        ("incoming", 1, 1, 1),
+        ("both", 5, 5, 1),
+    ] {
+        for limit in [1, 200] {
+            let c = f
+                .store
+                .context(
+                    &f.p,
+                    ids[0],
+                    ContextQuery {
+                        direction: direction.into(),
+                        depth,
+                        limit,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            for (kind, total) in [("references", references), ("blocks", blocks)] {
+                let included = c
+                    .edges
+                    .iter()
+                    .filter(|e| e.edge_type.as_str() == kind)
+                    .count() as i64;
+                assert_eq!(
+                    c.omitted_relationships.get(kind).copied().unwrap_or(0),
+                    total - included,
+                    "{direction} depth={depth} limit={limit}"
+                );
+            }
+            assert_eq!(c.truncated, limit == 1 && depth > 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn published_openapi_describes_relationships_readiness_and_omissions() {
+    let store = Store {
+        pool: sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap(),
+    };
+    let response = aq_graph::service::router(store)
+        .oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes.as_ref(), include_bytes!("../docs/openapi.json"));
+    let contract: Value = serde_json::from_slice(&bytes).unwrap();
+    for (endpoint, schema) in [
+        ("relationships", "RelationshipPage"),
+        ("readiness", "ReadinessSummary"),
+    ] {
+        assert_eq!(
+            contract["paths"][format!("/v1/workspaces/{{workspace}}/nodes/{{id}}/{endpoint}")]["get"]
+                ["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            format!("#/components/schemas/{schema}")
+        );
+    }
+    assert!(
+        contract["components"]["schemas"]["Context"]["properties"]["omitted_relationships"]
+            .is_object()
+    );
+}
+
+#[tokio::test]
+async fn relationship_and_readiness_reads_enforce_scope_and_exclude_removed_edges() {
+    let f = Fixture::empty().await;
+    let foreign = Fixture::empty().await;
+    let (task, prerequisite, knowledge, edge) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    f.apply(vec![
+        json!({"op":"create_node","id":task,"kind":"task","title":"Dependent","task_state":"active"}),
+        json!({"op":"create_node","id":prerequisite,"kind":"task","title":"Canceled prerequisite","task_state":"canceled"}),
+        json!({"op":"create_node","id":knowledge,"kind":"knowledge","title":"Reference"}),
+        json!({"op":"add_edge","id":edge,"source":prerequisite,"target":task,"edge_type":"blocks"}),
+    ]).await;
+    let read = |endpoint: &str| format!("/nodes/{task}/{endpoint}");
+    let summary = graph_get(&f, &read("readiness"), StatusCode::OK).await;
+    assert_eq!(summary["ready"], false);
+    assert_eq!(summary["total_blockers"], 1);
+    assert_eq!(summary["satisfied_blockers"], 0);
+    assert_eq!(summary["unsatisfied_blocker_ids"], json!([prerequisite]));
+    for endpoint in ["relationships", "readiness"] {
+        graph_get(&foreign, &read(endpoint), StatusCode::NOT_FOUND).await;
+        let response = aq_graph::service::router(f.store.clone())
+            .oneshot(
+                Request::get(format!(
+                    "/v1/workspaces/{}/nodes/{task}/{endpoint}",
+                    foreign.p.workspace_id
+                ))
+                .header("authorization", format!("Bearer {}", f.token))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = aq_graph::service::router(f.store.clone())
+            .oneshot(
+                Request::get(format!(
+                    "/v1/workspaces/{}/nodes/{task}/{endpoint}",
+                    f.p.workspace_id
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    graph_get(
+        &f,
+        &format!("/nodes/{knowledge}/readiness"),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    f.apply(vec![
+        json!({"op":"remove_edge","id":edge,"expected_version":1}),
+    ])
+    .await;
+    let page = graph_get(&f, &read("relationships"), StatusCode::OK).await;
+    assert_eq!(page["total"], 0);
+    assert_eq!(page["items"], json!([]));
+    let summary = graph_get(&f, &read("readiness"), StatusCode::OK).await;
+    assert_eq!(
+        summary,
+        json!({"ready":true,"total_blockers":0,"satisfied_blockers":0,"unsatisfied_blocker_ids":[],"unsatisfied_blockers_truncated":false})
+    );
+    let context = graph_get(&f, &read("context"), StatusCode::OK).await;
+    assert_eq!(context["omitted_relationships"], json!({}));
+    let version = f.store.get_node(&f.p, task).await.unwrap().version;
+    f.apply(vec![
+        json!({"op":"delete_node","id":task,"expected_version":version}),
+    ])
+    .await;
+    for endpoint in ["relationships", "readiness"] {
+        graph_get(&f, &read(endpoint), StatusCode::NOT_FOUND).await;
+    }
+}
 fn fixture_state(index: usize) -> &'static str {
     match index {
         4 | 16 => "draft",
@@ -213,6 +549,14 @@ async fn ready_pages_preserve_leaf_lifecycle_prerequisite_and_scope_rules_for_bo
             let wanted: Vec<_> = expected.contains(&id).then_some(id).into_iter().collect();
             assert_eq!(found, wanted, "{mode} {id}");
             assert_eq!(exact.next_cursor, None);
+            if f.ids.contains(&id) && id != f.ids[95] {
+                let summary = f
+                    .store
+                    .readiness(&f.p, id, ReadinessQuery { limit: 1 })
+                    .await
+                    .unwrap();
+                assert_eq!(summary.ready, expected.contains(&id), "{mode} {id}");
+            }
         }
     }
 
