@@ -46,6 +46,8 @@ pub fn router(store: Store) -> Router {
         .route("/nodes", get(list_nodes))
         .route("/nodes/{id}", get(get_node))
         .route("/nodes/{id}/context", get(context))
+        .route("/nodes/{id}/relationships", get(relationships))
+        .route("/nodes/{id}/readiness", get(readiness))
         .route("/nodes/{id}/tree", get(tree))
         .route("/nodes/{id}/history", get(history))
         .route("/nodes/{id}/revisions/{revision}", get(get_revision))
@@ -63,6 +65,15 @@ pub fn router(store: Store) -> Router {
         .route("/credentials/{actor}", delete(revoke))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     Router::new()
+        .route(
+            "/openapi.json",
+            get(|| async {
+                (
+                    [("content-type", "application/json")],
+                    include_str!("../docs/openapi.json"),
+                )
+            }),
+        )
         .route(
             "/health/live",
             get(|| async { Json(json!({"status":"live", "api_version":"1"})) }),
@@ -393,6 +404,26 @@ async fn context(
     Ok(Json(
         s.store
             .context(&p, record_id(path)?, parse_query(q)?)
+            .await?,
+    ))
+}
+async fn relationships(
+    (State(s), Extension(p), Path(path)): NodeRoute,
+    q: ApiQuery<RelationshipQuery>,
+) -> Result<Json<RelationshipPage>> {
+    Ok(Json(
+        s.store
+            .relationships(&p, record_id(path)?, parse_query(q)?)
+            .await?,
+    ))
+}
+async fn readiness(
+    (State(s), Extension(p), Path(path)): NodeRoute,
+    q: ApiQuery<ReadinessQuery>,
+) -> Result<Json<ReadinessSummary>> {
+    Ok(Json(
+        s.store
+            .readiness(&p, record_id(path)?, parse_query(q)?)
             .await?,
     ))
 }

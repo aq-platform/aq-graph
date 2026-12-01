@@ -124,10 +124,18 @@ History entries contain `sequence`, `entry_id`, `category` (`revision`, `lifecyc
 Context query parameters are `depth` (default 1, range 0–5), `limit` (default 50, range 1–200, including the root), `max_bytes` (default 262144, range 1024–1048576), and `direction` (`both`, `incoming`, or `outgoing`; default both). Its shape is:
 
 ```json
-{"node":{},"nodes":[],"edges":[],"pinned_revisions":[],"truncated":false}
+{"node":{},"nodes":[],"edges":[],"pinned_revisions":[],"truncated":false,"omitted_relationships":{}}
 ```
 
 `nodes` excludes the root. Context uses one consistent committed database snapshot and batched database-side adjacency reads. Edge count is capped at four times the requested record limit. Record, edge, and byte caps disclose omissions with `truncated:true`. The byte budget covers the serialized JSON envelope and pinned snapshots. A root larger than the requested budget returns 400 with guidance to increase it. A depth boundary defines the requested neighborhood; it does not itself imply truncation. The tree route uses the same depth/record/byte bounds but follows only structural children and returns recursive `{node,children,truncated}` branches. It does not include informational links or blocking neighbors.
+
+`omitted_relationships` gives exact omitted live edge counts by type across the full requested depth/direction neighborhood, even for branches excluded by node, edge, byte or pinned-revision limits. Each edge is counted once; zero counts are absent. Counts and returned content use the same snapshot. For example, a task with 500 incoming `blocks` edges returning 49 of them reports `{"blocks":451}`. Depth zero requests no relationships and reports `{}`.
+
+`GET /v1/workspaces/{workspace}/nodes/{id}/relationships` lists live edges with optional `edge_type` and `direction` (`both`, `incoming`, `outgoing`; default `both`), `limit` (1–200, default 50), and `cursor` (exclusive edge UUID). It returns `{items:[Edge],next_cursor:string|null,total:integer}` in ascending edge UUID order. `total` counts all matching relationships before the cursor, including on an empty page. Keep the node and filters unchanged while paging. Each page is internally consistent; concurrent mutations can change later pages and totals. Missing/deleted nodes return 404; deleted edges are excluded.
+
+`GET /v1/workspaces/{workspace}/nodes/{id}/readiness` returns `{ready:boolean,total_blockers:integer,satisfied_blockers:integer,unsatisfied_blocker_ids:[UUID],unsatisfied_blockers_truncated:boolean}` for a task. All incoming live `blocks` edges are aggregated independently of Context bounds. A prerequisite satisfies a blocker only when it is live and completed, matching `/ready` (retirement alone does not change satisfaction). `ready` also applies the existing active, nonretired leaf and structural ancestor rules. Unsatisfied IDs are ordered by UUID and bounded by `limit` (1–200, default 50); counts remain exact when IDs are truncated. The result uses one snapshot. Non-task nodes return 400.
+
+The service publishes this contract without authentication at `GET /openapi.json`. Consumers such as aq-server can vendor that document; tagged release archives also include `docs/openapi.json`.
 
 Search uses PostgreSQL English full-text matching over indexed title/body in the authenticated workspace and returns both kinds by default. Search text contains 1–1024 bytes. Both list and search accept optional `kind=task|knowledge`, `include_retired=true`, `valid_at=RFC3339`, and `review_due_at=RFC3339`. List excludes retired/deleted records by default and includes disputed records. Search excludes retired/disputed/deleted records by default; its search-only `include_disputed=true` flag explicitly includes disputed results. Deleted records remain excluded regardless of flags.
 

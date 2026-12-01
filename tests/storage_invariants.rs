@@ -337,6 +337,14 @@ async fn broad_large_pinned_context_obeys_byte_budget_without_current_fallback()
         .await
         .unwrap();
     assert!(context.truncated);
+    assert_eq!(
+        context
+            .omitted_relationships
+            .get("references")
+            .copied()
+            .unwrap_or(0),
+        5 - context.edges.len() as i64
+    );
     assert!(serde_json::to_vec(&context).unwrap().len() <= 50_000);
     assert_pins_resolve(&context, root);
     let tiny = f
@@ -353,6 +361,7 @@ async fn broad_large_pinned_context_obeys_byte_budget_without_current_fallback()
         .await
         .unwrap();
     assert!(tiny.truncated);
+    assert_eq!(tiny.omitted_relationships["references"], 5);
     assert!(tiny.nodes.is_empty());
     assert!(tiny.edges.is_empty());
     assert!(serde_json::to_vec(&tiny).unwrap().len() <= 1024);

@@ -14,6 +14,7 @@ impl Store {
             .await?;
         let node = load_node(&mut tx, p.workspace_id, id).await?;
         let mut traversal = Traversal::new(node, q)?;
+        traversal.count_relationships(&mut tx).await?;
         for _ in 0..traversal.query.depth {
             if traversal.frontier.is_empty() {
                 break;
@@ -22,6 +23,7 @@ impl Store {
         }
         traversal.load_pins(&mut tx).await?;
         traversal.trim_response()?;
+        traversal.finish_omissions();
         tx.commit().await?;
         Ok(traversal.result)
     }
@@ -44,6 +46,7 @@ impl Traversal {
             edges: vec![],
             pinned_revisions: vec![],
             truncated: false,
+            omitted_relationships: Default::default(),
         };
         if encode(&result)?.to_string().len() > query.max_bytes as usize {
             return Err(Error::Validation(
@@ -57,6 +60,56 @@ impl Traversal {
             edge_ids: HashSet::new(),
             frontier: vec![id],
         })
+    }
+
+    async fn count_relationships(&mut self, tx: &mut Tx<'_>) -> Result<()> {
+        // Count the full requested neighborhood, including branches the response
+        // cannot admit. UNION deduplicates each (node, depth), even in cyclic graphs.
+        let rows = sqlx::query(
+            "WITH RECURSIVE neighborhood(id,depth) AS (
+                SELECT $2::uuid,0
+                UNION
+                SELECT n.id,walk.depth+1 FROM neighborhood walk
+                JOIN edges e ON e.workspace_id=$1 AND NOT e.deleted
+                  AND (($4 IN ('both','outgoing') AND e.source=walk.id)
+                    OR ($4 IN ('both','incoming') AND e.target=walk.id))
+                JOIN nodes n ON n.workspace_id=$1 AND NOT n.deleted
+                  AND n.id=CASE WHEN e.source=walk.id THEN e.target ELSE e.source END
+                WHERE walk.depth<$3
+             ) SELECT e.edge_type,count(DISTINCT e.id) AS total FROM neighborhood walk
+             JOIN edges e ON e.workspace_id=$1 AND NOT e.deleted
+               AND (($4 IN ('both','outgoing') AND e.source=walk.id)
+                 OR ($4 IN ('both','incoming') AND e.target=walk.id))
+             WHERE walk.depth<$3 GROUP BY e.edge_type",
+        )
+        .bind(self.result.node.workspace_id)
+        .bind(self.result.node.id)
+        .bind(self.query.depth as i32)
+        .bind(&self.query.direction)
+        .fetch_all(&mut **tx)
+        .await?;
+        // Reserve the largest possible metadata before enforcing max_bytes.
+        self.result.omitted_relationships = rows
+            .into_iter()
+            .map(|r| (r.get("edge_type"), r.get("total")))
+            .collect();
+        Ok(())
+    }
+
+    fn finish_omissions(&mut self) {
+        for edge in &self.result.edges {
+            if let Some(total) = self
+                .result
+                .omitted_relationships
+                .get_mut(edge.edge_type.as_str())
+            {
+                *total -= 1;
+            }
+        }
+        self.result
+            .omitted_relationships
+            .retain(|_, count| *count > 0);
+        self.result.truncated |= !self.result.omitted_relationships.is_empty();
     }
 
     async fn expand(&mut self, tx: &mut Tx<'_>) -> Result<()> {

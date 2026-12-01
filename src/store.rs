@@ -18,6 +18,7 @@ mod mutations;
 use mutations::MutationBatch;
 mod preview;
 mod queries;
+mod relationships;
 mod restore;
 mod revision_links;
 mod successors;
@@ -35,6 +36,22 @@ pub struct Store {
     pub pool: PgPool,
 }
 type Tx<'a> = Transaction<'a, Postgres>;
+const READY_PAGE_SQL: &str = "WITH candidates AS NOT MATERIALIZED (
+SELECT node_id AS id FROM node_ready_projection
+WHERE workspace_id=$1 AND eligible AND live_child_count=0
+AND node_id >= $2 AND node_id <= $3
+AND ($4::uuid IS NULL OR node_id>$4)
+)
+SELECT (to_jsonb(n)-'search_document') || jsonb_build_object('first_ready_at', f.first_ready_at, 'first_ready_work_class', f.work_class) FROM candidates c
+CROSS JOIN LATERAL (SELECT n.* FROM nodes n WHERE n.workspace_id=$1 AND n.id=c.id AND NOT n.retired
+AND NOT EXISTS (
+ SELECT 1 FROM edges pe JOIN nodes parent ON parent.id=pe.source AND parent.workspace_id=pe.workspace_id
+ LEFT JOIN edges ge ON ge.workspace_id=pe.workspace_id AND ge.target=parent.id AND ge.edge_type='parent-child' AND NOT ge.deleted
+ LEFT JOIN nodes grandparent ON grandparent.id=ge.source AND grandparent.workspace_id=ge.workspace_id
+ WHERE pe.workspace_id=n.workspace_id AND pe.target=n.id AND pe.edge_type='parent-child' AND NOT pe.deleted
+ AND (parent.deleted OR parent.retired OR parent.task_state='draft' OR grandparent.deleted OR grandparent.retired OR grandparent.task_state='draft'))
+AND NOT EXISTS (SELECT 1 FROM edges e JOIN nodes prerequisite ON prerequisite.id=e.source WHERE e.workspace_id=n.workspace_id AND e.target=n.id AND e.edge_type='blocks' AND NOT e.deleted AND (prerequisite.deleted OR prerequisite.task_state IS DISTINCT FROM 'completed')) LIMIT 1) n LEFT JOIN task_first_ready f ON $6 AND f.workspace_id=$1 AND f.node_id=c.id ORDER BY c.id LIMIT $5";
+
 const MAX_OPERATIONS: usize = 100;
 const MAX_ATTEMPTS: usize = 8;
 
@@ -247,21 +264,15 @@ impl Store {
         // A future hierarchy-depth increase must also extend this predicate.
         // The transactional projection supplies an ordered, narrow leaf index.
         // Keep the lateral barrier so bodies are fetched only after the guards.
-        let vs=sqlx::query_scalar::<_,Value>("WITH candidates AS NOT MATERIALIZED (
-SELECT node_id AS id FROM node_ready_projection
-WHERE workspace_id=$1 AND eligible AND live_child_count=0
-AND node_id >= $2 AND node_id <= $3
-AND ($4::uuid IS NULL OR node_id>$4)
-)
-SELECT (to_jsonb(n)-'search_document') || jsonb_build_object('first_ready_at', f.first_ready_at, 'first_ready_work_class', f.work_class) FROM candidates c
-CROSS JOIN LATERAL (SELECT n.* FROM nodes n WHERE n.workspace_id=$1 AND n.id=c.id AND NOT n.retired
-AND NOT EXISTS (
- SELECT 1 FROM edges pe JOIN nodes parent ON parent.id=pe.source AND parent.workspace_id=pe.workspace_id
- LEFT JOIN edges ge ON ge.workspace_id=pe.workspace_id AND ge.target=parent.id AND ge.edge_type='parent-child' AND NOT ge.deleted
- LEFT JOIN nodes grandparent ON grandparent.id=ge.source AND grandparent.workspace_id=ge.workspace_id
- WHERE pe.workspace_id=n.workspace_id AND pe.target=n.id AND pe.edge_type='parent-child' AND NOT pe.deleted
- AND (parent.deleted OR parent.retired OR parent.task_state='draft' OR grandparent.deleted OR grandparent.retired OR grandparent.task_state='draft'))
-AND NOT EXISTS (SELECT 1 FROM edges e JOIN nodes prerequisite ON prerequisite.id=e.source WHERE e.workspace_id=n.workspace_id AND e.target=n.id AND e.edge_type='blocks' AND NOT e.deleted AND (prerequisite.deleted OR prerequisite.task_state IS DISTINCT FROM 'completed')) LIMIT 1) n LEFT JOIN task_first_ready f ON $6 AND f.workspace_id=$1 AND f.node_id=c.id ORDER BY c.id LIMIT $5").bind(p.workspace_id).bind(first).bind(last).bind(after).bind(n+1).bind(include_first_ready).fetch_all(&self.pool).await?;
+        let vs = sqlx::query_scalar::<_, Value>(READY_PAGE_SQL)
+            .bind(p.workspace_id)
+            .bind(first)
+            .bind(last)
+            .bind(after)
+            .bind(n + 1)
+            .bind(include_first_ready)
+            .fetch_all(&self.pool)
+            .await?;
         node_page(vs, n)
     }
     pub async fn search(&self, p: &Principal, text: &str, q: ListQuery) -> Result<Page<Node>> {

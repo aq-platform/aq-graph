@@ -16,6 +16,8 @@ FROM dependencies AS build
 ARG CARGO_PROFILE=release
 COPY src ./src
 COPY migrations ./migrations
+# Served verbatim at GET /openapi.json (include_str! in src/service.rs).
+COPY docs/openapi.json ./docs/openapi.json
 RUN cargo build --locked --profile "$CARGO_PROFILE" --bin aq-graph \
     && cp "target/$CARGO_PROFILE/aq-graph" /build/aq-graph
 
