@@ -9,6 +9,11 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// Serializes the bulk fixture writes in this binary. Concurrent bulk writes
+/// on a small CI runner push individual mutations past their 6 s timeout
+/// (`Error::Overloaded`); the reads under test still run concurrently.
+static BULK_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Fixture {
     store: Store,
     p: Principal,
@@ -40,9 +45,16 @@ async fn many_relationships_page_all_500_and_summarize_blockers_without_context(
     let task = Uuid::new_v4();
     let mut blockers: Vec<_> = (0..500).map(|_| Uuid::new_v4()).collect();
     blockers.sort_unstable();
+    let bulk = BULK_WRITES.lock().await;
     f.apply(vec![json!({"op":"create_node","id":task,"kind":"task","title":"Many prerequisites","task_state":"active"})]).await;
     for chunk in blockers.chunks(50) {
         f.apply(chunk.iter().map(|id| json!({"op":"create_node","id":id,"kind":"task","title":"Prerequisite","task_state":"completed"})).collect()).await;
+    }
+    // Each add_edge re-snapshots every incoming blocks edge of the target
+    // (revision link sets), so a batch's cost grows with the edges already
+    // present. Small batches keep every mutation well under its 6 s timeout
+    // on slow CI runners.
+    for chunk in blockers.chunks(10) {
         f.apply(
             chunk
                 .iter()
@@ -57,6 +69,7 @@ async fn many_relationships_page_all_500_and_summarize_blockers_without_context(
         json!({"op":"add_edge","source":task,"target":outgoing,"edge_type":"blocks"}),
         json!({"op":"add_edge","source":blockers[0],"target":task,"edge_type":"references"}),
     ]).await;
+    drop(bulk);
     let route = format!("/nodes/{task}");
     let mut found = Vec::<Edge>::new();
     let mut cursor = String::new();
@@ -383,6 +396,7 @@ impl Fixture {
     }
     async fn new() -> Self {
         let mut f = Self::empty().await;
+        let _bulk = BULK_WRITES.lock().await;
         f.ids = (0..100).map(|_| Uuid::new_v4()).collect();
         let ops=f.ids.iter().enumerate().map(|(i,id)| {
             let state = fixture_state(i);
