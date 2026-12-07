@@ -63,6 +63,28 @@ impl Traversal {
     }
 
     async fn count_relationships(&mut self, tx: &mut Tx<'_>) -> Result<()> {
+        if self.query.depth == 0 {
+            return Ok(());
+        }
+        if self.query.depth == 1 {
+            let rows = sqlx::query(
+                "SELECT edge_type, count(*) AS total FROM edges
+                 WHERE workspace_id=$1 AND NOT deleted
+                   AND (($3 IN ('both','outgoing') AND source=$2)
+                     OR ($3 IN ('both','incoming') AND target=$2))
+                 GROUP BY edge_type",
+            )
+            .bind(self.result.node.workspace_id)
+            .bind(self.result.node.id)
+            .bind(&self.query.direction)
+            .fetch_all(&mut **tx)
+            .await?;
+            self.result.omitted_relationships = rows
+                .into_iter()
+                .map(|r| (r.get("edge_type"), r.get("total")))
+                .collect();
+            return Ok(());
+        }
         // Count the full requested neighborhood, including branches the response
         // cannot admit. UNION deduplicates each (node, depth), even in cyclic graphs.
         let rows = sqlx::query(
@@ -75,7 +97,7 @@ impl Traversal {
                     OR ($4 IN ('both','incoming') AND e.target=walk.id))
                 JOIN nodes n ON n.workspace_id=$1 AND NOT n.deleted
                   AND n.id=CASE WHEN e.source=walk.id THEN e.target ELSE e.source END
-                WHERE walk.depth<$3
+                WHERE walk.depth+1<$3
              ) SELECT e.edge_type,count(DISTINCT e.id) AS total FROM neighborhood walk
              JOIN edges e ON e.workspace_id=$1 AND NOT e.deleted
                AND (($4 IN ('both','outgoing') AND e.source=walk.id)
