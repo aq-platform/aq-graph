@@ -405,6 +405,9 @@ impl Fixture {
         f.apply(ops).await;
         let mut edges = Vec::new();
         for i in 10..80 {
+            if matches!(fixture_state(i), "completed" | "canceled") {
+                continue;
+            }
             let parent = if i < 20 { i - 10 } else { 10 + (i - 20) % 10 };
             edges.push(json!({"op":"add_edge","source":f.ids[parent],"target":f.ids[i],"edge_type":"parent-child"}));
         }

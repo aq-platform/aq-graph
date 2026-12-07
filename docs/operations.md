@@ -60,7 +60,7 @@ The scripts never change the live service connection string or route clients. Re
 
 Pin released images by OCI digest; use the version tag only for discovery. Each GitHub release attaches `image-reference.txt` and `release-provenance.json`, binding the pushed digest to its source revision, Rust 1.96.1 toolchain, Cargo.lock SHA-256, target and pinned Docker bases. The workflow also emits BuildKit provenance. Back up and verify recovery before migrating. Record the current schema version from `_sqlx_migrations`, release identifier and relevant configuration. Run the proposed image against an isolated restored copy and verify compatibility, migration timing and representative reads/writes before live rollout.
 
-The current API version is 1 and the current schema is **8** (migration `0008`). An old image must never run against a newer schema, even if it appears to start. Migrations `0006`, `0007` and `0008` are irreversible through supported operations: no down migrations are provided. Migration `0006` establishes logical revision/link baselines; `0007` changes shared fields and appends task baselines; `0008` installs the ready projection and its triggers. Rebuilding derived projection rows is repair within schema 8, not a downgrade.
+The current API version is 1 and the current schema is **11** (migration `0011`). Use an image compatible with the database schema. Schema upgrades have no supported down migrations. Rebuilding the readiness projection repairs derived rows within the current schema.
 
 Rollback means stopping graph writers, restoring a verified pre-upgrade backup into an isolated database, starting the image compatible with that backup, validating it, and reconciling later writes before routing clients to it. Retain the upgraded database for reconciliation; writes after the backup are absent from the restore unless explicitly recovered. Replacing the image alone cannot roll back the schema. Future releases must explicitly state compatible schema ranges and irreversible changes.
 
@@ -78,6 +78,22 @@ Restore uses the same option for tasks and knowledge: by default it restores con
 Migration `0007` makes classification, verification and typed nullable summary/date/successor fields common to both kinds. Canonical API output uses `content_type`; the old `knowledge_type` input remains an alias for receipt compatibility. Current tasks without classification/verification receive `note`/`unverified` and an attributed baseline reusing their exact relationship set. Historical stored payloads are preserved. A current task lacking an exact link snapshot causes preflight refusal; reconcile internal aq-graph data explicitly on an isolated restore, never fabricate old membership. This is a normal aq-graph schema upgrade, not a v1 importer.
 
 Migration `0008` builds an internal readiness projection containing each node's live child count and active-task eligibility. It locks nodes and edges while backfilling and installing triggers; schedule the upgrade with graph writers stopped and test its duration on a restored copy. It changes neither public node fields nor existing revisions/history. Triggers maintain the projection in the same transaction as lifecycle and relationship changes, including restoration. Body-only edits do not update it. Ancestor and prerequisite checks still read current graph state.
+
+Migration `0011` runs automatically when the new aq-graph image starts against its graph database. Follow the upgrade procedure above and stop graph writers before startup. The migration locks nodes and edges, finds live parent-child edges by the stored workspace and child UUIDs, and retires those whose child is completed, canceled, or deleted. It records the removed edge versions and history under `system:migration`. The existing triggers update readiness in that transaction. Running the SQL again against the same state makes no further changes.
+
+For aq-worker, verify parent `45b196e7` after rollout. A read-only lookup on the target aq-graph database resolves its full UUID and edge identities from the reported prefixes.
+
+```sql
+SELECT e.workspace_id, e.source AS parent_id, e.target AS child_id,
+       e.id AS edge_id, e.deleted, child.task_state
+FROM edges e
+JOIN nodes child ON child.workspace_id=e.workspace_id AND child.id=e.target
+WHERE e.edge_type='parent-child' AND e.source::text LIKE '45b196e7%'
+  AND ((e.id::text LIKE '04698699%' AND e.target::text LIKE '6ce8e1fe%')
+    OR (e.id::text LIKE '431dd39c%' AND e.target::text LIKE '45f871c5%'));
+```
+
+Expect two deleted edges with completed children. Confirm migration `0011` has a successful row in `_sqlx_migrations` and check the resolved parent's readiness. Parent `733b6eff` was repaired manually on 2026-12-07 and is retained as a regression fixture only.
 
 To inspect the derived state, run `psql -v ON_ERROR_STOP=1 -f scripts/check-ready-projection.sql` with the intended database selected through your normal PostgreSQL environment. Zero result rows means no discrepancies. If repair is needed, `scripts/rebuild-ready-projection.sql` atomically recomputes counts and eligibility under table locks without revising nodes or history; it blocks graph writers and fails if it cannot acquire the locks within five seconds. Run the check again afterward. These are administrator operations, not service request paths. Ordinary upgrades and writes require no manual rebuild.
 

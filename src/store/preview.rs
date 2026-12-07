@@ -18,6 +18,7 @@ struct AffectedRecords {
     nodes: BTreeSet<Uuid>,
     edges: BTreeSet<Uuid>,
     parents: BTreeSet<Uuid>,
+    terminal_children: BTreeSet<Uuid>,
     removals: BTreeSet<Uuid>,
     planned: BTreeMap<Uuid, (Uuid, Uuid)>,
     restores: Vec<(Uuid, i64)>,
@@ -37,9 +38,17 @@ impl AffectedRecords {
             Mutation::CreateNode { id, .. } => {
                 self.nodes.insert(required_id(*id)?);
             }
-            Mutation::UpdateNode { id, .. }
-            | Mutation::DeleteNode { id, .. }
-            | Mutation::VerifyKnowledge { id, .. }
+            Mutation::UpdateNode { id, patch, .. } => {
+                self.nodes.insert(*id);
+                if patch.task_state.is_some_and(TaskState::is_terminal) {
+                    self.terminal_children.insert(*id);
+                }
+            }
+            Mutation::DeleteNode { id, .. } => {
+                self.nodes.insert(*id);
+                self.terminal_children.insert(*id);
+            }
+            Mutation::VerifyKnowledge { id, .. }
             | Mutation::VerifyNode { id, .. }
             | Mutation::SetSummary { id, .. } => {
                 self.nodes.insert(*id);
@@ -113,8 +122,21 @@ impl AffectedRecords {
                     .into(),
             ));
             }
-
-            let values=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(e) FROM edges e WHERE workspace_id=$1 AND target=ANY($2) AND edge_type='parent-child' AND NOT deleted").bind(workspace).bind(&parent_children).fetch_all(&mut **tx).await?;
+        }
+        let affected_children: Vec<_> = self
+            .parents
+            .union(&self.terminal_children)
+            .copied()
+            .collect();
+        if !affected_children.is_empty() {
+            let values = sqlx::query_scalar::<_, Value>(
+                "SELECT to_jsonb(e) FROM edges e WHERE workspace_id=$1 AND target=ANY($2)
+                 AND edge_type='parent-child' AND NOT deleted",
+            )
+            .bind(workspace)
+            .bind(&affected_children)
+            .fetch_all(&mut **tx)
+            .await?;
             self.include_edge_rows(values)?;
         }
         Ok((parent_children, prior_parent_ids))
