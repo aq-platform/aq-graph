@@ -10,6 +10,7 @@ pub(crate) struct TaskListQuery {
     q: Option<String>,
     state: Option<TaskState>,
     before: Option<(DateTime<Utc>, Uuid)>,
+    label: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,6 +54,7 @@ impl Store {
                           WHERE n.workspace_id=a.workspace_id AND kind='task' AND NOT deleted AND NOT retired
                             AND ($3::text IS NULL OR task_state=$3)
                             AND ($4::text IS NULL OR search_document @@ websearch_to_tsquery('english',$4))
+                            AND ($8::text IS NULL OR labels @> jsonb_build_array($8::text))
                             AND (updated_at,id) < (COALESCE($5::timestamptz,'infinity'),COALESCE($6::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
                           ORDER BY updated_at DESC, id DESC LIMIT $7
                       ) task ORDER BY task.updated_at DESC, task.id DESC LIMIT $7
@@ -70,6 +72,7 @@ impl Store {
         .bind(before_time)
         .bind(before_id)
         .bind(i64::from(query.limit) + 1)
+        .bind(query.label)
         .persistent(false)
         .fetch_one(&self.pool)
         .await?;
@@ -100,6 +103,9 @@ impl TaskListQuery {
             .is_some_and(|text| !valid_search_text(text))
         {
             return Err(invalid());
+        }
+        if let Some(label) = &self.label {
+            validate_label_selector(label)?;
         }
         Ok(())
     }

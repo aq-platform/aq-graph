@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[path = "read_query_contracts/label_reads.rs"]
+mod label_reads;
+
 /// Serializes the bulk fixture writes in this binary. Concurrent bulk writes
 /// on a small CI runner push individual mutations past their 6 s timeout
 /// (`Error::Overloaded`); the reads under test still run concurrently.

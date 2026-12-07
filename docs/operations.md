@@ -60,7 +60,7 @@ The scripts never change the live service connection string or route clients. Re
 
 Pin released images by OCI digest; use the version tag only for discovery. Each GitHub release attaches `image-reference.txt` and `release-provenance.json`, binding the pushed digest to its source revision, Rust 1.96.1 toolchain, Cargo.lock SHA-256, target and pinned Docker bases. The workflow also emits BuildKit provenance. Back up and verify recovery before migrating. Record the current schema version from `_sqlx_migrations`, release identifier and relevant configuration. Run the proposed image against an isolated restored copy and verify compatibility, migration timing and representative reads/writes before live rollout.
 
-The current API version is 1 and the current schema is **11** (migration `0011`). Use an image compatible with the database schema. Schema upgrades have no supported down migrations. Rebuilding the readiness projection repairs derived rows within the current schema.
+The current API version is 1 and the current schema is **12** (migration `0012`). Use an image compatible with the database schema. Schema upgrades have no supported down migrations. Rebuilding the readiness projection repairs derived rows within the current schema.
 
 Rollback means stopping graph writers, restoring a verified pre-upgrade backup into an isolated database, starting the image compatible with that backup, validating it, and reconciling later writes before routing clients to it. Retain the upgraded database for reconciliation; writes after the backup are absent from the restore unless explicitly recovered. Replacing the image alone cannot roll back the schema. Future releases must explicitly state compatible schema ranges and irreversible changes.
 
@@ -94,6 +94,8 @@ WHERE e.edge_type='parent-child' AND e.source::text LIKE '45b196e7%'
 ```
 
 Expect two deleted edges with completed children. Confirm migration `0011` has a successful row in `_sqlx_migrations` and check the resolved parent's readiness. Parent `733b6eff` was repaired manually on 2026-12-07 and is retained as a regression fixture only.
+
+Migration `0012` adds `nodes_labels`, a partial GIN index (`jsonb_path_ops`) over live node labels. It serves exact-label task lists, record lists and label progress. It changes no data. `CREATE INDEX` blocks node writes while it builds, so schedule it like the other upgrades; on the 106,000-node benchmark fixture the index is about 1 MB ([evidence](performance/label-reads/README.md)).
 
 To inspect the derived state, run `psql -v ON_ERROR_STOP=1 -f scripts/check-ready-projection.sql` with the intended database selected through your normal PostgreSQL environment. Zero result rows means no discrepancies. If repair is needed, `scripts/rebuild-ready-projection.sql` atomically recomputes counts and eligibility under table locks without revising nodes or history; it blocks graph writers and fails if it cannot acquire the locks within five seconds. Run the check again afterward. These are administrator operations, not service request paths. Ordinary upgrades and writes require no manual rebuild.
 

@@ -3,6 +3,8 @@
 - [Schema 8 first application load](schema8-load-first/README.md): transactional readiness projection and bounded search prefix; all 200/s sustained, 1,000/s burst and recovery offers completed within measured service p95 budgets. Fixed 200-client saturation still exceeds the mutation budget.
 - [Schema 8 maintenance profile](schema8-load-maintenance/README.md): same binary after explicit vacuum, with another vacuum overlapping live 200-client traffic; conditions and remaining limits are retained.
 
+- [Label-filtered reads and label progress](label-reads/README.md): SQL-level before/after plans and timings for migration `0012` on 59,382 labelled tasks; exact selectors use the new label index, prefixes remain a workspace scan.
+
 The following schema-7 profiles are retained historical evidence:
 
 - [Schema 7 full baseline](schema7-load/README.md): 100,000 nodes / 500,000 edges, release build and PostgreSQL 17; failed the proposed latency and 200/s workload targets.
