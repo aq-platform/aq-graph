@@ -9,25 +9,55 @@ impl Store {
         filters: NodeFilters,
         q: ListQuery,
     ) -> Result<Page<Node>> {
+        self.list_labeled(p, filters, None, q).await
+    }
+
+    /// `list_filtered` restricted to records carrying `label` exactly. The
+    /// labeled form is separate SQL text so its prepared plan always has the
+    /// membership predicate available to the label index.
+    pub async fn list_labeled(
+        &self,
+        p: &Principal,
+        filters: NodeFilters,
+        label: Option<&str>,
+        q: ListQuery,
+    ) -> Result<Page<Node>> {
         q.validate()?;
         let n = limit(&q)?;
-        let values=sqlx::query_scalar::<_,Value>(
+        if let Some(label) = label {
+            validate_label_selector(label)?;
+        }
+        let sql = format!(
             "SELECT to_jsonb(n)-'search_document' FROM nodes n
              WHERE workspace_id=$1 AND NOT deleted
                AND ($2::text IS NULL OR kind=$2)
                AND ($3 OR NOT retired)
                AND ($4::timestamptz IS NULL OR ((valid_from IS NULL OR valid_from <= $4) AND (valid_until IS NULL OR valid_until > $4)))
                AND ($5::timestamptz IS NULL OR (review_at IS NOT NULL AND review_at <= $5))
-               AND ($6::uuid IS NULL OR id>$6)
-             ORDER BY id LIMIT $7")
+               AND ($6::uuid IS NULL OR id>$6){}
+             ORDER BY id LIMIT $7",
+            if label.is_some() { "\n               AND labels @> jsonb_build_array($8::text)" } else { "" }
+        );
+        let mut query = sqlx::query_scalar::<_, Value>(&sql)
             .bind(p.workspace_id)
-            .bind(filters.kind.map(|kind|kind.as_str()))
+            .bind(filters.kind.map(|kind| kind.as_str()))
             .bind(filters.include_retired)
-            .bind(filters.valid_at.map(|at|chrono::SubsecRound::trunc_subsecs(at,6)))
-            .bind(filters.review_due_at.map(|at|chrono::SubsecRound::trunc_subsecs(at,6)))
+            .bind(
+                filters
+                    .valid_at
+                    .map(|at| chrono::SubsecRound::trunc_subsecs(at, 6)),
+            )
+            .bind(
+                filters
+                    .review_due_at
+                    .map(|at| chrono::SubsecRound::trunc_subsecs(at, 6)),
+            )
             .bind(cursor(&q)?)
-            .bind(n+1)
-            .fetch_all(&self.pool).await?;
+            .bind(n + 1);
+        if let Some(label) = label {
+            query = query.bind(label);
+        }
+        let values = query.fetch_all(&self.pool).await?;
         node_page(values, n)
     }
 

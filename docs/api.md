@@ -141,6 +141,59 @@ Search uses PostgreSQL English full-text matching over indexed title/body in the
 
 `POST /v1/task-list` reads task summaries across a supplied set of `workspace_ids` using the same bearer credential for each workspace. The body takes a `limit` of 1–64 and optional `state`, `q` (English full-text search), and `before` (an `[updated_at, id]` pair from the previous page). Items are ordered by most recent update, then descending task ID. The response includes `items`, `has_more`, and `unavailable_workspaces` for requested workspaces without a matching credential. At least one requested workspace must authorize the credential. The list excludes deleted and retired tasks.
 
+### Label filters and label progress
+
+Labels are opaque strings; examples use `group:alpha` and `group:beta`. A label selector (an exact `label` or a `label_prefix`) must contain 1–128 UTF-8 bytes and no control characters; anything else is rejected with 400 `validation`. Write limits on labels are unchanged.
+
+- `POST /v1/task-list` accepts an optional `label`. It keeps only tasks whose `labels` contain that exact string, combined with workspace scope, `state`, `q`, the deleted/retired exclusion and `before` paging.
+- `GET /v1/workspaces/{workspace}/nodes` accepts an optional `label` query parameter (URL-encoded, for example `label=group%3Aalpha`). It combines with `kind`, `include_retired`, `valid_at`, `review_due_at`, `limit` and `cursor`.
+
+`POST /v1/label-progress` summarizes tasks and documents by label across the supplied `workspace_ids`. It authenticates each workspace the same way as the task list:
+
+```json
+{"workspace_ids":["WORKSPACE_UUID"],"label_prefix":"group:","open_only":false,"limit":50}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `workspace_ids` | 1–4096 non-nil UUIDs; duplicates are ignored. |
+| `label` or `label_prefix` | Exactly one is required. `label` selects one exact label. `label_prefix` selects every label that starts with the prefix, compared literally: `%`, `_` and `\` are ordinary characters. |
+| `open_only` | Optional, default `false`. When `true`, only groups with at least one draft or active task are returned. |
+| `limit` | Maximum number of groups, 1–100. It applies after `open_only`. |
+
+Unknown fields are rejected. The response for the visible part of the shared acceptance fixture (two `group:alpha` documents, the second ID abbreviated) is:
+
+```json
+{
+  "groups": [
+    {
+      "label": "group:alpha",
+      "task_counts": {"draft": 2, "active": 1, "completed": 2, "canceled": 1},
+      "story_points": {"draft": 2, "active": 3, "completed": 8, "canceled": 8},
+      "unestimated_tasks": 1,
+      "document_count": 2,
+      "documents": [
+        {"id": "DOCUMENT_UUID", "workspace_id": "WORKSPACE_UUID", "title": "Alpha brief", "content_type": "decision"},
+        {"id": "DOCUMENT_UUID_2", "workspace_id": "WORKSPACE_UUID", "title": "Alpha notes", "content_type": "note"}
+      ],
+      "documents_truncated": false
+    }
+  ],
+  "unavailable_workspaces": [],
+  "has_more": false
+}
+```
+
+- **Groups.** There is one group per distinct matching label. A record counts once per group, even if it repeats a label. Groups are ordered by label in byte order (`COLLATE "C"`). `has_more` reports whether more groups matched than `limit`. A selector with no matching rows returns `"groups":[]`.
+- **Tasks.** Every non-deleted task in the authorized workspaces that carries the label is counted, including retired tasks: retirement keeps execution state. `task_counts` and `story_points` always contain all four states; a state with no tasks reports 0.
+- **Story points.** A task's estimate uses the AQ precedence. Collect the task's distinct labels that match `^sp:[1-9][0-9]*$`. If there is exactly one and its number is 1–1000, that number is the estimate. Otherwise a JSON integer 1–1000 in `metadata["aq:story_points"]` is used. Otherwise the task is unestimated and counted in `unestimated_tasks`. Each state's `story_points` value is the sum of the estimates in that state.
+- **Documents.** These are live knowledge records (not deleted, not retired) that carry the label. `document_count` is exact and computed independently of tasks. `documents` lists at most 20 of them as `{id, workspace_id, title, content_type}`, ordered by title in byte order and then ID. `documents_truncated` is `true` when `document_count` exceeds 20.
+- **Groups without tasks.** A group may consist of documents only, or of canceled tasks only. `open_only` excludes both kinds.
+- **Workspaces and scope.** `unavailable_workspaces` lists requested workspaces the credential cannot read; their records are never counted. If no requested workspace authorizes the credential, the response is 401.
+- **Percentages.** The response carries no percentages; clients derive them. For example, completed tasks divided by non-canceled tasks is 2/5 for `group:alpha`; a zero denominator has no percentage.
+
+`GET /v1/capabilities` is unauthenticated and lists the optional read features this build serves: `{"api_version":"1","capabilities":["label-progress","nodes.label","task-list.label"]}`. A Graph that predates these features answers this route with 404 `not_found`. It also rejects the unknown `label` field and query parameter with 400 rather than ignoring them.
+
 `valid_at=t` matches the half-open interval `(valid_from IS NULL OR valid_from <= t) AND (valid_until IS NULL OR t < valid_until)`. Null bounds are unbounded. `review_due_at=t` requires a nonnull review_at at or before t. These filters combine with each other, kind, scope and pagination, and are inactive when omitted. Supply timezone-bearing RFC3339 values; URL-encode plus signs in non-UTC offsets. Semantic search and synthesis are not part of v1.
 
 Server caps are 256 admitted requests, a 1 MiB request body, a 2 MiB serialized response, and a ten-second deadline covering body collection, authentication, pool wait, database work, and response serialization. Excess admission is rejected immediately without an unbounded queue. Database pools have 1–128 connections (default selected by deployment) and a two-second acquisition deadline. Mutation transactions use four-second statement, two-second lock, and five-second idle-transaction deadlines. Each mutation transaction attempt has a six-second overall deadline; serializable/deadlock retries are bounded to eight attempts with exponential backoff of 16–256 ms plus 0–16 ms jitter, all within the service request deadline. Pure node creation/edit uses READ COMMITTED and record row locks for version checks; graph mutations, relationship-aware restores, credential changes, and draft application use SERIALIZABLE. Draft creation uses READ COMMITTED. A large page may hit the response cap; reduce its limit. A mutation whose result would exceed 2 MiB is rejected with 400 `validation` before commit. JSON body errors are structured, including invalid content types and malformed fields.

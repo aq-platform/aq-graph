@@ -569,7 +569,9 @@ impl MutationRequest {
 }
 
 mod validation;
-pub use validation::{validate_content, validate_key, validate_operations};
+pub use validation::{
+    validate_content, validate_key, validate_label_selector, validate_operations,
+};
 
 #[cfg(test)]
 mod tests {

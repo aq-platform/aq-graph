@@ -454,6 +454,17 @@
               "description": "Timezone required; UTC microseconds after normalization."
             },
             "description": "Require a nonnull review_at <= the requested timestamp."
+          },
+          {
+            "name": "label",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "1..128 UTF-8 bytes, no control characters."
+            },
+            "description": "Keep only records whose labels contain this exact string."
           }
         ],
         "responses": {
@@ -4797,6 +4808,73 @@
         }
       }
     },
+    "/v1/capabilities": {
+      "get": {
+        "operationId": "get__v1_capabilities",
+        "security": [],
+        "description": "Optional read features served by this build. Older builds answer 404.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/label-progress": {
+      "post": {
+        "operationId": "post__v1_label_progress",
+        "description": "Per-label task counts, story points and live documents across requested workspaces. Every requested workspace is authenticated with the same bearer credential.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelProgressRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelProgress"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No requested workspace authorizes the credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/openapi.json": {
       "get": {
         "operationId": "get__openapi_json",
@@ -4825,6 +4903,188 @@
       }
     },
     "schemas": {
+      "Capabilities": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "capabilities"
+        ],
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Includes label-progress, nodes.label and task-list.label."
+          }
+        }
+      },
+      "LabelProgressRequest": {
+        "type": "object",
+        "required": [
+          "workspace_ids",
+          "limit"
+        ],
+        "additionalProperties": false,
+        "description": "Exactly one of label or label_prefix.",
+        "properties": {
+          "workspace_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4096,
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact label; 1..128 UTF-8 bytes, no control characters."
+          },
+          "label_prefix": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Literal prefix (no wildcard or escape characters); 1..128 UTF-8 bytes, no control characters."
+          },
+          "open_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "Only groups with a draft or active task."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "LabelProgress": {
+        "type": "object",
+        "required": [
+          "groups",
+          "unavailable_workspaces",
+          "has_more"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LabelGroup"
+            },
+            "description": "Ordered by label in byte order."
+          },
+          "unavailable_workspaces": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LabelGroup": {
+        "type": "object",
+        "required": [
+          "label",
+          "task_counts",
+          "story_points",
+          "unestimated_tasks",
+          "document_count",
+          "documents",
+          "documents_truncated"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "task_counts": {
+            "$ref": "#/components/schemas/StateTotals"
+          },
+          "story_points": {
+            "$ref": "#/components/schemas/StateTotals"
+          },
+          "unestimated_tasks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Exact count of live (not deleted, not retired) knowledge records."
+          },
+          "documents": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/LabelDocument"
+            },
+            "description": "Ordered by title in byte order, then ID."
+          },
+          "documents_truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "StateTotals": {
+        "type": "object",
+        "required": [
+          "draft",
+          "active",
+          "completed",
+          "canceled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "canceled": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "LabelDocument": {
+        "type": "object",
+        "required": [
+          "id",
+          "workspace_id",
+          "title",
+          "content_type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          }
+        }
+      },
       "Capability": {
         "type": "string",
         "enum": [

@@ -10,6 +10,17 @@ pub fn validate_key(key: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validates a label or label prefix used to select records in a read: 1..128
+/// UTF-8 bytes and no control characters. Write limits stay in `validate_labels`.
+pub fn validate_label_selector(label: &str) -> Result<()> {
+    if label.is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+        return Err(Error::Validation(
+            "label filters must contain 1..128 bytes and no control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_operations(ops: &[Mutation]) -> Result<()> {
     if ops.is_empty() || ops.len() > 100 {
         return Err(Error::Validation(

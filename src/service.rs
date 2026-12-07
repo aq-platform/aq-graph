@@ -79,7 +79,9 @@ pub fn router(store: Store) -> Router {
             get(|| async { Json(json!({"status":"live", "api_version":"1"})) }),
         )
         .route("/health/ready", get(health_ready))
+        .route("/v1/capabilities", get(work_list::capabilities))
         .route("/v1/task-list", post(work_list::read))
+        .route("/v1/label-progress", post(work_list::label_progress))
         .nest("/v1/workspaces/{workspace}", authenticated)
         .fallback(|| async { api_error(StatusCode::NOT_FOUND, "not_found", "Route not found") })
         .method_not_allowed_fallback(|| async {
@@ -367,6 +369,7 @@ struct NodesQuery {
     include_retired: bool,
     valid_at: Option<DateTime<Utc>>,
     review_due_at: Option<DateTime<Utc>>,
+    label: Option<String>,
 }
 impl NodesQuery {
     fn page(&self) -> ListQuery {
@@ -390,9 +393,14 @@ async fn list_nodes(
     Extension(p): Extension<Principal>,
     q: ApiQuery<NodesQuery>,
 ) -> Result<Json<Page<Node>>> {
-    let q = parse_query(q)?;
+    let mut q = parse_query(q)?;
     let page = q.page();
-    Ok(Json(s.store.list_filtered(&p, q.filters(), page).await?))
+    let label = q.label.take();
+    Ok(Json(
+        s.store
+            .list_labeled(&p, q.filters(), label.as_deref(), page)
+            .await?,
+    ))
 }
 async fn get_node((State(s), Extension(p), Path(path)): NodeRoute) -> Result<Json<Node>> {
     Ok(Json(s.store.get_node(&p, record_id(path)?).await?))
