@@ -135,6 +135,12 @@ macro_rules! string_enum {
 string_enum!(Capability { Read => "read", Write => "write", Admin => "admin" });
 string_enum!(NodeKind { Task => "task", Knowledge => "knowledge" });
 string_enum!(TaskState { Draft => "draft", Active => "active", Completed => "completed", Canceled => "canceled" });
+
+impl TaskState {
+    pub(crate) fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Canceled)
+    }
+}
 string_enum!(KnowledgeType { Fact => "fact", Decision => "decision", Policy => "policy", Procedure => "procedure", Incident => "incident", Reference => "reference", Note => "note" });
 string_enum!(Verification { Unverified => "unverified", Verified => "verified", Disputed => "disputed" });
 string_enum!(EdgeType { Blocks => "blocks", ParentChild => "parent-child", References => "references", MotivatedBy => "motivated_by", Produces => "produces", Supports => "supports", Contradicts => "contradicts", Supersedes => "supersedes" });

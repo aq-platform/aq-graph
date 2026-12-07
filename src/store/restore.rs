@@ -57,10 +57,18 @@ impl Restore<'_> {
         let old: Node =
             decode(load_revision(tx, self.principal.workspace_id, self.id, self.revision).await?)?;
         let snapshot = encode(&old)?;
-        let links = self.link_changes(tx).await?;
-        self.authorize_structural_edges(tx, &links).await?;
         let mut n = restore_fields(&before, &snapshot, self.include_lifecycle)?;
         self.validate_node(tx, &before, &mut n).await?;
+        let detach_parent = n.kind == NodeKind::Task
+            && (n.deleted || n.task_state.is_some_and(TaskState::is_terminal));
+        let detached_parent = detach_parent && self.journal().retire_parent_edge(tx, n.id).await?;
+        let links = self.link_changes(tx, detach_parent).await?;
+        if links.remove.len() + links.add.len() + usize::from(detached_parent) > 100 {
+            return Err(Error::Validation(
+                "restore changes more than 100 relationships".into(),
+            ));
+        }
+        self.authorize_structural_edges(tx, &links).await?;
         if !durable_changed(&before, &n)? && links.unchanged() {
             return Ok(before);
         }
@@ -109,21 +117,22 @@ impl Restore<'_> {
         }
         Ok(())
     }
-    async fn link_changes(&self, tx: &mut Tx<'_>) -> Result<LinkChanges> {
+    async fn link_changes(&self, tx: &mut Tx<'_>, detach_parent: bool) -> Result<LinkChanges> {
         let historical =
             revision_links::load_links(tx, self.principal.workspace_id, self.id, self.revision)
                 .await?;
         let values=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(e) FROM edges e WHERE workspace_id=$1 AND NOT deleted AND (source=$2 OR (target=$2 AND edge_type IN ('blocks','parent-child'))) ORDER BY id FOR UPDATE").bind(self.principal.workspace_id).bind(self.id).fetch_all(&mut **tx).await?;
         let current: Vec<Edge> = values.into_iter().map(decode).collect::<Result<_>>()?;
         let current: BTreeMap<_, _> = current.into_iter().map(|e| (e.id, e)).collect();
-        let wanted: BTreeMap<_, _> = historical.into_iter().map(|e| (e.id, e)).collect();
+        let wanted: BTreeMap<_, _> = historical
+            .into_iter()
+            .filter(|e| {
+                !(detach_parent && e.edge_type == EdgeType::ParentChild && e.target == self.id)
+            })
+            .map(|e| (e.id, e))
+            .collect();
         let remove = changed_links(&current, &wanted);
         let add = changed_links(&wanted, &current);
-        if remove.len() + add.len() > 100 {
-            return Err(Error::Validation(
-                "restore changes more than 100 relationships".into(),
-            ));
-        }
         Ok(LinkChanges {
             remove,
             add,

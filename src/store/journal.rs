@@ -70,6 +70,35 @@ impl Journal<'_> {
         }
         Ok(())
     }
+
+    /// The edge triggers update readiness independently of the parent's record version.
+    pub(super) async fn retire_parent_edge(&self, tx: &mut Tx<'_>, child: Uuid) -> Result<bool> {
+        let edge = sqlx::query_scalar::<_, Value>(
+            "UPDATE edges e SET deleted=true,version=version+1
+             WHERE workspace_id=$1 AND target=$2 AND edge_type='parent-child' AND NOT deleted
+             RETURNING to_jsonb(e)",
+        )
+        .bind(self.principal.workspace_id)
+        .bind(child)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(data) = edge {
+            let edge: Edge = decode(data.clone())?;
+            self.record(
+                tx,
+                HistoryEvent {
+                    nodes: vec![edge.source, child],
+                    category: "edge",
+                    operation: "removed",
+                    data,
+                },
+            )
+            .await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Deleting a task also removes every incident relationship atomically. Other
     /// tasks survive, including children and tasks that depended on this one.
     pub(super) async fn remove_task_links(&self, tx: &mut Tx<'_>, task: Uuid) -> Result<()> {

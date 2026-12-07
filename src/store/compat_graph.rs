@@ -60,13 +60,15 @@ fn validate_endpoints(a: &Node, b: &Node, edge_type: EdgeType) -> Result<()> {
             "invalid endpoint kinds for {edge_type}"
         )));
     }
+    if edge_type == EdgeType::ParentChild && b.task_state.is_some_and(TaskState::is_terminal) {
+        return Err(Error::Conflict(
+            "terminal child cannot be assigned a parent".into(),
+        ));
+    }
     Ok(())
 }
 async fn check_parent(tx: &mut Tx<'_>, parent: &Node, target: Uuid) -> Result<()> {
-    if matches!(
-        parent.task_state,
-        Some(TaskState::Completed | TaskState::Canceled)
-    ) {
+    if parent.task_state.is_some_and(TaskState::is_terminal) {
         return Err(Error::Conflict(
             "terminal parent refuses new children".into(),
         ));

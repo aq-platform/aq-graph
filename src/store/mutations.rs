@@ -365,6 +365,9 @@ impl<'a> MutationBatch<'a> {
             n.content_revision += 1;
         }
         save_node(tx, &n, false).await?;
+        if lifecycle && n.task_state.is_some_and(TaskState::is_terminal) {
+            self.journal().retire_parent_edge(tx, n.id).await?;
+        }
         if content {
             self.journal().revision(tx, &n, "updated").await?;
         }
@@ -388,6 +391,9 @@ impl<'a> MutationBatch<'a> {
             n.content_revision += 1;
             n.updated_at = server_time();
             save_node(tx, &n, false).await?;
+            if n.kind == NodeKind::Task {
+                self.journal().retire_parent_edge(tx, n.id).await?;
+            }
             self.journal().revision(tx, &n, "deleted").await?;
             self.journal()
                 .record(
