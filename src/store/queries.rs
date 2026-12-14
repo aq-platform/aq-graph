@@ -81,7 +81,7 @@ impl Store {
         let values=sqlx::query_scalar::<_,Value>(
             "WITH prefix AS MATERIALIZED (
                 SELECT id, workspace_id, kind, deleted, retired, verification,
-                       valid_from, valid_until, review_at, search_document FROM nodes
+                       valid_from, valid_until, review_at, search_document, labels FROM nodes
                  WHERE workspace_id=$1 AND NOT deleted
                    AND id >= COALESCE($8::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
                    AND ($8::uuid IS NULL OR id > $8)
@@ -93,7 +93,8 @@ impl Store {
                    AND ($4 OR verification IS DISTINCT FROM 'disputed')
                    AND ($5::timestamptz IS NULL OR ((valid_from IS NULL OR valid_from <= $5) AND (valid_until IS NULL OR valid_until > $5)))
                    AND ($6::timestamptz IS NULL OR (review_at IS NOT NULL AND review_at <= $6))
-                   AND search_document @@ websearch_to_tsquery('english',$7)
+                   AND (search_document @@ websearch_to_tsquery('english',$7)
+                        OR (kind='task' AND labels @> jsonb_build_array($7::text)))
              ), need_fallback AS MATERIALIZED (
                 SELECT (SELECT count(*) FROM prefix_matches) < $9
                    AND (SELECT count(*) FROM prefix) = $10 AS needed
@@ -106,7 +107,8 @@ impl Store {
                    AND ($4 OR verification IS DISTINCT FROM 'disputed')
                    AND ($5::timestamptz IS NULL OR ((valid_from IS NULL OR valid_from <= $5) AND (valid_until IS NULL OR valid_until > $5)))
                    AND ($6::timestamptz IS NULL OR (review_at IS NOT NULL AND review_at <= $6))
-                   AND search_document @@ websearch_to_tsquery('english',$7)
+                   AND (search_document @@ websearch_to_tsquery('english',$7)
+                        OR (kind='task' AND labels @> jsonb_build_array($7::text)))
                    AND id > (SELECT id FROM prefix ORDER BY id DESC LIMIT 1)
              ), selected AS MATERIALIZED (
                 SELECT id FROM (SELECT id FROM prefix_matches UNION ALL SELECT id FROM matching) candidates

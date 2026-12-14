@@ -53,7 +53,8 @@ impl Store {
                           SELECT id, workspace_id, title, task_state, updated_at FROM nodes n
                           WHERE n.workspace_id=a.workspace_id AND kind='task' AND NOT deleted AND NOT retired
                             AND ($3::text IS NULL OR task_state=$3)
-                            AND ($4::text IS NULL OR search_document @@ websearch_to_tsquery('english',$4))
+                            AND ($4::text IS NULL OR search_document @@ websearch_to_tsquery('english',$4)
+                                 OR labels @> jsonb_build_array($4::text))
                             AND ($8::text IS NULL OR labels @> jsonb_build_array($8::text))
                             AND (updated_at,id) < (COALESCE($5::timestamptz,'infinity'),COALESCE($6::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
                           ORDER BY updated_at DESC, id DESC LIMIT $7
