@@ -15,6 +15,30 @@ impl Store {
         let node = load_node(&mut tx, p.workspace_id, id).await?;
         let mut traversal = Traversal::new(node, q)?;
         traversal.count_relationships(&mut tx).await?;
+        // Cross-project nodes are deliberately absent from a local Context.
+        // Signal omitted open blockers to clients that fetch /readiness only
+        // when needed. Completed external constraints do not truncate an
+        // otherwise complete startup context for the scheduler.
+        if traversal.query.depth > 0
+            && traversal.query.direction != "outgoing"
+            && traversal.result.node.kind == NodeKind::Task
+        {
+            let open: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM active_cross_dependencies
+                 WHERE target_workspace=$1 AND target=$2 AND NOT satisfied",
+            )
+            .bind(p.workspace_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if open > 0 {
+                *traversal
+                    .result
+                    .omitted_relationships
+                    .entry("blocks".into())
+                    .or_default() += open;
+            }
+        }
         for _ in 0..traversal.query.depth {
             if traversal.frontier.is_empty() {
                 break;

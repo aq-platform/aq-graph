@@ -27,8 +27,29 @@ impl ProposedEdge {
         }
         Ok(())
     }
-    async fn check_cycle(&self, tx: &mut Tx<'_>, workspace: Uuid) -> Result<()> {
-        let cycle=sqlx::query_scalar::<_,bool>("WITH RECURSIVE reachable(id) AS (SELECT $2::uuid UNION SELECT e.target FROM edges e JOIN reachable r ON e.source=r.id WHERE e.workspace_id=$1 AND NOT e.deleted AND e.edge_type IN ('blocks','parent-child')) SELECT EXISTS(SELECT 1 FROM reachable WHERE id=$3)").bind(workspace).bind(self.target).bind(self.source).fetch_one(&mut **tx).await?;
+    // Node IDs are globally unique. Every structural mutation uses a
+    // SERIALIZABLE transaction, including local restores and reparents.
+    pub(super) async fn check_cycle(&self, tx: &mut Tx<'_>, target_workspace: Uuid) -> Result<()> {
+        let cycle = sqlx::query_scalar::<_, bool>(
+            "WITH RECURSIVE reachable(workspace,id) AS (
+                SELECT $1::uuid,$2::uuid
+                UNION
+                SELECT next.workspace,next.id FROM reachable r
+                CROSS JOIN LATERAL (
+                    SELECT e.workspace_id AS workspace,e.target AS id FROM edges e
+                    WHERE e.workspace_id=r.workspace AND e.source=r.id AND NOT e.deleted
+                      AND e.edge_type IN ('blocks','parent-child')
+                    UNION ALL
+                    SELECT d.target_workspace,d.target FROM cross_project_dependencies d
+                    WHERE d.source_workspace=r.workspace AND d.source=r.id AND d.removed_at IS NULL
+                ) next
+            ) SELECT EXISTS(SELECT FROM reachable WHERE id=$3)",
+        )
+        .bind(target_workspace)
+        .bind(self.target)
+        .bind(self.source)
+        .fetch_one(&mut **tx)
+        .await?;
         if cycle {
             return Err(Error::Validation(
                 "relationship would create a blocking/structural cycle".into(),

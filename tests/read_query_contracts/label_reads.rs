@@ -595,6 +595,6 @@ async fn label_reads_validate_selectors_and_advertise_capabilities() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         capabilities,
-        json!({"api_version":"1","capabilities":["label-progress","nodes.label","task-list.label"]})
+        json!({"api_version":"1","capabilities":["cross-project-dependencies","label-progress","nodes.label","task-list.label"]})
     );
 }
