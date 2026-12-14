@@ -886,3 +886,86 @@ async fn assert_prerequisite_lifecycle(c: &Client, prerequisite: Uuid) {
     let (_, ready) = c.request(Method::GET, "/ready", None).await;
     assert_eq!(items(&ready).len(), 1);
 }
+
+#[tokio::test]
+async fn dynamic_workspace_creation_requires_the_configured_live_bootstrap_administrator() {
+    use aq_graph::store::Provisioner;
+    let mut client = Client::new().await;
+    let store = Store::connect(&std::env::var("AQ_GRAPH_TEST_DATABASE_URL").unwrap(), 4)
+        .await
+        .unwrap();
+    let workspace = Uuid::new_v4();
+    let path = format!("/v1/workspaces/{workspace}/provision");
+    assert_eq!(
+        client
+            .as_token(Some(&client.token))
+            .raw(Method::POST, &path, String::new())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let authority = Provisioner::new(client.workspace, "contract-test", &client.token);
+    client.app = service::router_with_provisioner(store.clone(), Some(authority));
+    let admin = store
+        .authenticate(&client.token, client.workspace)
+        .await
+        .unwrap();
+    let other = Uuid::new_v4().to_string();
+    store
+        .grant(
+            &admin,
+            "second",
+            &other,
+            aq_graph::domain::Capability::Admin,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .as_token(Some(&other))
+            .raw(Method::POST, &path, String::new())
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(store.authenticate(&client.token, workspace).await.is_err());
+    for _ in 0..2 {
+        assert_eq!(
+            client
+                .as_token(Some(&client.token))
+                .raw(Method::POST, &path, String::new())
+                .await,
+            (StatusCode::OK, json!({"ok":true}))
+        );
+    }
+    let added = store.authenticate(&client.token, workspace).await.unwrap();
+    assert_eq!(added.actor_id, admin.actor_id);
+    assert!(store.authenticate(&other, workspace).await.is_err());
+    let existing = Uuid::new_v4();
+    store
+        .bootstrap(existing, "independent", &other)
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .as_token(Some(&client.token))
+            .raw(
+                Method::POST,
+                &format!("/v1/workspaces/{existing}/provision"),
+                String::new()
+            )
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(store.authenticate(&client.token, existing).await.is_err());
+    store.revoke(&admin, "contract-test").await.unwrap();
+    assert_eq!(
+        client
+            .as_token(Some(&client.token))
+            .raw(Method::POST, &path, String::new())
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}

@@ -26,6 +26,7 @@ All workspace routes start with `/v1/workspaces/{workspace}`. The table below om
 | GET | `/changesets/{id}` | Proposal, author, operations, status, and applied result |
 | POST | `/changesets/{id}/validate` | Execute and roll back a proposal; return validated before/after preview |
 | POST | `/changesets/{id}/apply` | `{"idempotency_key":"..."}`; revalidate and commit complete proposal |
+| POST | `/provision` | Initialize the requested workspace with the service bootstrap identity. Only the configured startup token with current admin rights on the startup workspace is accepted. No body. Retrying is safe. Existing credentials are never replaced. Disabled without startup bootstrap. |
 | POST | `/credentials` | Admin: `{"actor_id":"agent","token":"32-or-more-random-bytes...","capability":"write"}` |
 | DELETE | `/credentials/{actor}` | Admin: revoke actor; last administrator must remain |
 

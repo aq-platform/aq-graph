@@ -1,5 +1,8 @@
 //! Versioned HTTP transport. Authority is always obtained from the credential store.
-use crate::{domain::*, store::Store};
+use crate::{
+    domain::*,
+    store::{Provisioner, Store},
+};
 mod work_list;
 use axum::{
     Json, Router,
@@ -32,13 +35,19 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct HttpState {
+    provisioner: Option<Provisioner>,
     store: Store,
     admission: Arc<Semaphore>,
 }
 
 /// Construct the same application used by the server and integration clients.
 pub fn router(store: Store) -> Router {
+    router_with_provisioner(store, None)
+}
+
+pub fn router_with_provisioner(store: Store, provisioner: Option<Provisioner>) -> Router {
     let state = HttpState {
+        provisioner,
         store,
         admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
     };
@@ -82,6 +91,7 @@ pub fn router(store: Store) -> Router {
         .route("/v1/capabilities", get(work_list::capabilities))
         .route("/v1/task-list", post(work_list::read))
         .route("/v1/label-progress", post(work_list::label_progress))
+        .route("/v1/workspaces/{workspace}/provision", post(provision))
         .nest("/v1/workspaces/{workspace}", authenticated)
         .fallback(|| async { api_error(StatusCode::NOT_FOUND, "not_found", "Route not found") })
         .method_not_allowed_fallback(|| async {
@@ -261,6 +271,17 @@ fn framework_rejection(status: StatusCode) -> Response {
             "Internal service error",
         ),
     }
+}
+
+async fn provision(
+    State(state): State<HttpState>,
+    Path(workspace): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    let token = bearer(&headers).ok_or(Error::Unauthorized)?;
+    let authority = state.provisioner.as_ref().ok_or(Error::Forbidden)?;
+    state.store.provision(authority, token, workspace).await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn authenticate(
@@ -639,9 +660,16 @@ async fn revoke(
 
 /// Bind once, stop accepting on SIGINT/SIGTERM, and drain active requests.
 pub async fn serve(store: Store, bind: SocketAddr) -> anyhow::Result<()> {
+    serve_with_provisioner(store, bind, None).await
+}
+pub async fn serve_with_provisioner(
+    store: Store,
+    bind: SocketAddr,
+    provisioner: Option<Provisioner>,
+) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(address=%listener.local_addr()?,"aq-graph listening");
-    axum::serve(listener, router(store))
+    axum::serve(listener, router_with_provisioner(store, provisioner))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
@@ -671,6 +699,7 @@ mod tests {
 
     fn test_state(capacity: usize) -> HttpState {
         HttpState {
+            provisioner: None,
             store: Store {
                 pool: sqlx::postgres::PgPoolOptions::new()
                     .connect_lazy("postgres://unused@127.0.0.1/unused")

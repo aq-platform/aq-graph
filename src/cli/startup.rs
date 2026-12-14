@@ -37,7 +37,7 @@ async fn connect(pool_size: u32) -> Result<Store> {
 pub(super) async fn serve(options: &ServeOptions) -> Result<Value> {
     let store = connect(options.pool_size).await?;
     store.migrate().await.map_err(migration_failure)?;
-    if let Some(workspace) = options.bootstrap_workspace {
+    let provisioner = if let Some(workspace) = options.bootstrap_workspace {
         let credential = token(
             options.bootstrap_token_file.as_deref(),
             "AQ_GRAPH_BOOTSTRAP_TOKEN",
@@ -46,14 +46,21 @@ pub(super) async fn serve(options: &ServeOptions) -> Result<Value> {
             .bootstrap(workspace, &options.bootstrap_actor, &credential)
             .await
             .map_err(|_| fail("bootstrap", "workspace bootstrap failed", 1))?;
+        Some(aq_graph::store::Provisioner::new(
+            workspace,
+            &options.bootstrap_actor,
+            &credential,
+        ))
     } else if options.bootstrap_token_file.is_some()
         || std::env::var_os("AQ_GRAPH_BOOTSTRAP_TOKEN").is_some()
     {
         return Err(invalid(
             "set AQ_GRAPH_BOOTSTRAP_WORKSPACE when providing a bootstrap credential",
         ));
-    }
-    service::serve(store, options.bind)
+    } else {
+        None
+    };
+    service::serve_with_provisioner(store, options.bind, provisioner)
         .await
         .map_err(|_| fail("service", "HTTP service stopped with an error", 1))?;
     Ok(json!({"stopped":true}))
