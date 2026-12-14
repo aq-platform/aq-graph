@@ -61,6 +61,18 @@ impl Store {
         id: Uuid,
         q: ReadinessQuery,
     ) -> Result<ReadinessSummary> {
+        self.readiness_counts(p, id, q, false).await
+    }
+
+    /// Repository ancestry compares the local relationship pages to a
+    /// local count. This selector never relaxes global readiness.
+    pub(crate) async fn readiness_counts(
+        &self,
+        p: &Principal,
+        id: Uuid,
+        q: ReadinessQuery,
+        local_counts: bool,
+    ) -> Result<ReadinessSummary> {
         ListQuery {
             limit: q.limit,
             cursor: None,
@@ -82,15 +94,21 @@ impl Store {
                 SELECT n.id, (NOT n.deleted AND n.task_state='completed') AS satisfied
                 FROM edges e JOIN nodes n ON n.workspace_id=e.workspace_id AND n.id=e.source
                 WHERE e.workspace_id=$1 AND e.target=$2 AND e.edge_type='blocks' AND NOT e.deleted
+                UNION ALL
+                -- Aggregate remote blockers without disclosing identifiers to
+                -- workspace-only callers. Authorized cross-project reads name them.
+                SELECT NULL::uuid, satisfied FROM active_cross_dependencies
+                WHERE NOT $4 AND target_workspace=$1 AND target=$2
              ) SELECT jsonb_build_object('total',count(*),
                 'satisfied',count(*) FILTER (WHERE satisfied),
                 'ids',(SELECT COALESCE(jsonb_agg(id ORDER BY id),'[]'::jsonb)
-                       FROM (SELECT id FROM blockers WHERE NOT satisfied ORDER BY id LIMIT $3) bounded))
+                       FROM (SELECT id FROM blockers WHERE NOT satisfied AND id IS NOT NULL ORDER BY id LIMIT $3) bounded))
              FROM blockers",
         )
         .bind(p.workspace_id)
         .bind(id)
         .bind(i64::from(q.limit))
+        .bind(local_counts)
         .fetch_one(&mut *tx)
         .await?;
         // Reuse the intrinsic readiness predicate, including lifecycle, leaf and ancestor guards.

@@ -5,7 +5,12 @@ use axum::http::HeaderMap;
 /// Optional read features this build serves. A client probes this before
 /// relying on one: a Graph without the route answers 404, and older builds
 /// also refuse unknown request fields such as `label` with 400.
-const CAPABILITIES: [&str; 3] = ["label-progress", "nodes.label", "task-list.label"];
+const CAPABILITIES: [&str; 4] = [
+    "cross-project-dependencies",
+    "label-progress",
+    "nodes.label",
+    "task-list.label",
+];
 
 pub(super) async fn capabilities() -> Json<Value> {
     Json(json!({"api_version":"1","capabilities":CAPABILITIES}))

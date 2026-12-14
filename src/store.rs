@@ -8,6 +8,8 @@ mod label_progress;
 use journal::{ChangeSet, HistoryEvent, Journal};
 mod credentials;
 pub use credentials::Provisioner;
+mod cross_project;
+pub(crate) use cross_project::{CrossEdit, CrossQuery};
 mod patch;
 mod policy;
 use credentials::live_authority;
@@ -53,6 +55,8 @@ AND NOT EXISTS (
  LEFT JOIN nodes grandparent ON grandparent.id=ge.source AND grandparent.workspace_id=ge.workspace_id
  WHERE pe.workspace_id=n.workspace_id AND pe.target=n.id AND pe.edge_type='parent-child' AND NOT pe.deleted
  AND (parent.deleted OR parent.retired OR parent.task_state='draft' OR grandparent.deleted OR grandparent.retired OR grandparent.task_state='draft'))
+AND NOT EXISTS (SELECT 1 FROM active_cross_dependencies d
+    WHERE d.target_workspace=n.workspace_id AND d.target=n.id AND NOT d.satisfied)
 AND NOT EXISTS (SELECT 1 FROM edges e JOIN nodes prerequisite ON prerequisite.id=e.source WHERE e.workspace_id=n.workspace_id AND e.target=n.id AND e.edge_type='blocks' AND NOT e.deleted AND (prerequisite.deleted OR prerequisite.task_state IS DISTINCT FROM 'completed')) LIMIT 1) n LEFT JOIN task_first_ready f ON $6 AND f.workspace_id=$1 AND f.node_id=c.id ORDER BY c.id LIMIT $5";
 
 const MAX_OPERATIONS: usize = 100;

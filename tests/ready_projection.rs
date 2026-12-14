@@ -681,6 +681,14 @@ async fn migration_0011_reconciles_both_stuck_parent_shapes_idempotently() {
     .await
     .unwrap();
     install_migrations(&mut conn, 10).await;
+    // Hold back 0011 for the before/after checks. Install the independent
+    // schema needed by today's readiness query on both sides of the test.
+    for migration in [
+        include_str!("../migrations/0012_label_membership_index.sql"),
+        include_str!("../migrations/0013_cross_project_dependencies.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&mut *conn).await.unwrap();
+    }
     sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
         .bind(workspace)
         .execute(&mut *conn)

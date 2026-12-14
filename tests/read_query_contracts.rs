@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[path = "read_query_contracts/cross_project.rs"]
+mod cross_project;
 #[path = "read_query_contracts/label_reads.rs"]
 mod label_reads;
 

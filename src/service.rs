@@ -61,6 +61,10 @@ pub fn router_with_provisioner(store: Store, provisioner: Option<Provisioner>) -
         .route("/nodes/{id}/history", get(history))
         .route("/nodes/{id}/revisions/{revision}", get(get_revision))
         .route("/nodes/{id}/diff", get(diff))
+        .route(
+            "/cross-project-dependencies",
+            get(cross_dependencies).post(edit_cross_dependency),
+        )
         .route("/ready", get(ready))
         .route("/ready/{id}", get(ready_task))
         .route("/search", get(search))
@@ -446,13 +450,27 @@ async fn relationships(
             .await?,
     ))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadinessParams {
+    #[serde(default = "default_limit")]
+    limit: u32,
+    #[serde(default)]
+    local_counts: bool,
+}
 async fn readiness(
     (State(s), Extension(p), Path(path)): NodeRoute,
-    q: ApiQuery<ReadinessQuery>,
+    q: ApiQuery<ReadinessParams>,
 ) -> Result<Json<ReadinessSummary>> {
+    let q = parse_query(q)?;
     Ok(Json(
         s.store
-            .readiness(&p, record_id(path)?, parse_query(q)?)
+            .readiness_counts(
+                &p,
+                record_id(path)?,
+                ReadinessQuery { limit: q.limit },
+                q.local_counts,
+            )
             .await?,
     ))
 }
@@ -462,6 +480,32 @@ async fn tree(
 ) -> Result<Json<Value>> {
     Ok(Json(
         s.store.tree(&p, record_id(path)?, parse_query(q)?).await?,
+    ))
+}
+async fn cross_dependencies(
+    State(s): State<HttpState>,
+    Extension(p): Extension<Principal>,
+    headers: HeaderMap,
+    q: ApiQuery<crate::store::CrossQuery>,
+) -> Result<Json<Value>> {
+    let token = bearer(&headers).ok_or(Error::Unauthorized)?;
+    Ok(Json(
+        s.store
+            .cross_dependencies(&p, token, parse_query(q)?)
+            .await?,
+    ))
+}
+async fn edit_cross_dependency(
+    State(s): State<HttpState>,
+    Extension(p): Extension<Principal>,
+    headers: HeaderMap,
+    input: std::result::Result<Json<crate::store::CrossEdit>, JsonRejection>,
+) -> Result<Json<Value>> {
+    let token = bearer(&headers).ok_or(Error::Unauthorized)?;
+    Ok(Json(
+        s.store
+            .edit_cross_dependency(&p, token, parse_json(input)?)
+            .await?,
     ))
 }
 async fn ready(
