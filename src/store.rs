@@ -7,6 +7,7 @@ mod journal;
 mod label_progress;
 use journal::{ChangeSet, HistoryEvent, Journal};
 mod credentials;
+pub use credentials::Provisioner;
 mod patch;
 mod policy;
 use credentials::live_authority;
