@@ -598,3 +598,62 @@ async fn label_reads_validate_selectors_and_advertise_capabilities() {
         json!({"api_version":"1","capabilities":["label-progress","nodes.label","task-list.label"]})
     );
 }
+
+#[tokio::test]
+async fn plain_task_search_includes_label_and_text_matches_before_paging() {
+    let s = Scope::new().await;
+    let base = Uuid::new_v4().as_u128() & !65535;
+    let id = |i| Uuid::from_u128(base + i);
+    let mut ops: Vec<Value> = (0..265).map(|i| json!({"op":"create_node","id":id(i),"kind":"task","title":format!("Task {i}"),"task_state":"active","labels":["JIRA-5120"]})).collect();
+    // Search must find a label both in the bounded prefix and beyond it.
+    ops[1]["labels"] = json!(["JIRA-512"]);
+    ops[260]["labels"] = json!(["JIRA-512"]);
+    ops[261]["title"] = json!("Fix JIRA-512");
+    ops[262]["body"] = json!("See JIRA-512");
+    ops[263]["title"] = json!("JIRA-512");
+    ops[263]["labels"] = json!(["JIRA-512"]);
+    ops.push(json!({"op":"create_node","id":id(265),"kind":"knowledge","title":"Unrelated","labels":["JIRA-512"]}));
+    let workspace = {
+        let _guard = BULK_WRITES.lock().await;
+        s.workspace(&s.token, ops).await
+    };
+    let mut cursor = String::new();
+    let mut seen = Vec::new();
+    loop {
+        let (status, value) = s
+            .send(
+                Request::get(format!(
+                    "/v1/workspaces/{workspace}/search?kind=task&q=JIRA-512&limit=2{cursor}"
+                ))
+                .header("authorization", format!("Bearer {}", s.token))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        seen.extend(
+            value["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].clone()),
+        );
+        let Some(next) = value["next_cursor"].as_str() else {
+            break;
+        };
+        assert!(seen.len() <= 5);
+        cursor = format!("&cursor={next}");
+    }
+    assert_eq!(seen, [1, 260, 261, 262, 263].map(|i| json!(id(i))));
+    let mut query = json!({"workspace_ids":[workspace],"q":"JIRA-512","limit":8,"state":"active"});
+    let rows = s.task_list(query.clone()).await;
+    let items = rows["items"].as_array().unwrap();
+    assert_eq!(items.len(), seen.len());
+    assert!(
+        seen.iter()
+            .all(|id| items.iter().any(|row| row["id"] == *id))
+    );
+    query["label"] = json!("JIRA-512");
+    let filtered = s.task_list(query).await;
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 3);
+}
