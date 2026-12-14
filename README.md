@@ -107,7 +107,7 @@ Pre-schema-6 snapshots remain readable without fabricated relationships: `relati
 
 The same `--type`, `--provenance-file` (`--sources-file` alias), `--valid-from`, `--valid-until` and `--review-at` options apply to task and knowledge create/update. Dates must be RFC3339 with a timezone; update `--clear-valid-from`, `--clear-valid-until` and `--clear-review-at` explicitly send JSON null. Classification uses canonical `content_type`; `knowledge_type` remains an accepted legacy API input alias. Task execution state and acceptance criteria remain task-only.
 
-Validity is descriptive: `valid_at` uses a half-open interval (from inclusive, until exclusive), and absent bounds are unbounded. `review_due_at` selects nonempty review markers at or before the cutoff. Both lists and search accept these filters; dates do not schedule work, create deadlines or change readiness. Search covers both kinds by default.
+Validity is descriptive: `valid_at` uses a half-open interval (from inclusive, until exclusive), and absent bounds are unbounded. `review_due_at` selects nonempty review markers at or before the cutoff. Both lists and search accept these filters; dates do not schedule work, create deadlines or change readiness. Search covers both kinds by default. A task also matches when the full query equals one of its labels, including case and punctuation. A search for `JIRA-512` finds tasks mentioning that ticket or carrying the label. Use the exact `label` filter on a task list for label membership alone.
 
 Shared verification, summaries and retirement use the same operations:
 
